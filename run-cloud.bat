@@ -1,51 +1,53 @@
 @echo off
 REM ============================================================
-REM Autopilot Hardware Hash Upload - Cloud Wrapper
-REM Run from OOBE (Shift+F10): downloads the PS1 from cloud, then runs it.
-REM Usage at OOBE cmd prompt:
-REM    curl -o run.bat https://<yourhost>/run.bat && run.bat
-REM (or place this .bat itself on the cloud host and download it first)
+REM  Windows Autopilot registration - launcher v2
+REM
+REM  From OOBE: Shift+F10, then run this file from USB, or:
+REM    cd /d %TEMP%
+REM    curl -fLo r.bat https://raw.githubusercontent.com/shubhuzone/autopilot-hash-upload/main/run-cloud.bat ^&^& r.bat
+REM
+REM  If the .ps1 is in the same folder as this file (USB stick),
+REM  that copy is used. Otherwise the latest one is downloaded.
+REM  Extra options are passed on, e.g.:  r.bat -TenantId contoso.com -GroupTag HR
 REM ============================================================
-
 setlocal
 
-if not exist "C:\Temp" mkdir "C:\Temp"
-cd /d C:\Temp
+set "SOURCE=https://raw.githubusercontent.com/shubhuzone/autopilot-hash-upload/main"
+set "NAME=Upload-AutopilotHash-Interactive.ps1"
+set "WORK=%ProgramData%\AutopilotUpload"
+set "SCRIPT=%~dp0%NAME%"
 
-REM --- EDIT THIS: direct HTTPS link to the raw .ps1 file ---
-set SCRIPT_URL=https://raw.githubusercontent.com/shubhuzone/autopilot-hash-upload/main/Upload-AutopilotHash-Interactive.ps1
+REM Stops PowerShell 7 module paths from leaking into Windows PowerShell.
+set "PSModulePath="
 
-set TEMPDIR=C:\Temp\AutopilotUpload
-set SCRIPT=%TEMPDIR%\Upload-AutopilotHash-Interactive.ps1
-
-if not exist "%TEMPDIR%" mkdir "%TEMPDIR%"
-
-echo ============================================
-echo  Windows Autopilot Hash Upload (Cloud)
-echo ============================================
-echo.
-echo Downloading script...
-curl.exe -sSL "%SCRIPT_URL%" -o "%SCRIPT%"
+if not exist "%WORK%" mkdir "%WORK%"
 
 if not exist "%SCRIPT%" (
-    echo Download failed. Check network / URL and try again.
+    set "SCRIPT=%WORK%\%NAME%"
+    if exist "%WORK%\%NAME%" del /q "%WORK%\%NAME%"
+    echo Downloading script...
+    curl.exe -fsSL --retry 3 --connect-timeout 20 -o "%WORK%\%NAME%" "%SOURCE%/%NAME%"
+)
+
+REM Catches failed downloads and Wi-Fi login pages saved as a script.
+findstr /b /c:"# AUTOPILOT-HASH-UPLOAD" "%SCRIPT%" >nul 2>&1
+if errorlevel 1 (
+    echo.
+    echo Download failed. Check the internet connection and try again.
     pause
     exit /b 1
 )
 
-set /p GTAG=Enter Group Tag (or leave blank): 
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT%" %*
+set "RC=%errorlevel%"
+
+if exist "%WORK%\modules" rd /s /q "%WORK%\modules" >nul 2>&1
 
 echo.
-echo Running upload script - sign in with your admin IDP when prompted...
-echo.
-
-if "%GTAG%"=="" (
-    powershell.exe -ExecutionPolicy Bypass -File "%SCRIPT%" -RestartAfter
-) else (
-    powershell.exe -ExecutionPolicy Bypass -File "%SCRIPT%" -GroupTag "%GTAG%" -RestartAfter
-)
-
-echo.
-echo Done. Check %ProgramData%\AutopilotUpload\upload.log for details if needed.
-pause
-endlocal
+if "%RC%"=="0" echo RESULT: OK - registered and profile assigned.
+if "%RC%"=="1" echo RESULT: FAILED - read the red message above.
+if "%RC%"=="2" echo RESULT: REGISTERED, BUT NO PROFILE YET - do not continue OOBE.
+if "%RC%"=="3" echo RESULT: CSV SAVED - nothing was uploaded.
+echo Log: %WORK%\upload.log
+if not "%RC%"=="0" pause
+exit /b %RC%
